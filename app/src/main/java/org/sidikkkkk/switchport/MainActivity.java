@@ -184,10 +184,28 @@ public final class MainActivity extends Activity {
             throw new IOException("File main tidak ditemukan. Pilih folder exefs yang langsung berisi main.");
         }
 
-        NsoImportAudit audit = new NsoImportAudit();
+        StartupReplay opened = null;
+        String replayStatus = "main.npdm tidak ditemukan.";
+        for (ModuleFile module : modules) {
+            if (!module.name().equals("main.npdm")) continue;
+            try (InputStream meta = getContentResolver().openInputStream(module.uri())) {
+                if (meta != null) opened = new StartupReplay(meta);
+            } catch (IOException | SecurityException error) {
+                replayStatus = errorMessage(error);
+            }
+            break;
+        }
+        try (StartupReplay replay = opened) {
+            return scanModules(modules, main, replay, replayStatus);
+        }
+    }
+
+    private String scanModules(List<ModuleFile> modules, ModuleFile main, StartupReplay replay,
+                               String replayStatus) throws IOException {
+        NsoImportAudit audit = new NsoImportAudit(replay);
         String mainReport = inspectFile(main.uri(), audit, null);
         StringBuilder moduleReport = new StringBuilder();
-        if (audit.hasImports()) {
+        if (audit.hasImports() || replay != null) {
             modules.sort(Comparator.comparing(ModuleFile::name));
             for (ModuleFile module : modules) {
                 if (Thread.currentThread().isInterrupted()) {
@@ -213,7 +231,8 @@ public final class MainActivity extends Activity {
                 moduleReport.append("Tidak ada modul NSO0 lain di folder ini.\n");
             }
         }
-        return audit.report() + '\n' + moduleReport + '\n' + mainReport;
+        if (replay != null) replayStatus = replay.run();
+        return "Replay startup ExeFS\n" + replayStatus + "\n\n" + audit.report() + '\n' + moduleReport + '\n' + mainReport;
     }
 
     private List<ModuleFile> listRegularFiles(Uri tree) throws IOException {

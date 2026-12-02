@@ -12,3 +12,5 @@ main.elf
 *.keys
 *.keystore
 *.apk
+app/src/main/jniLibs/arm64-v8a/libstartup_replay.so
+app/src/main/assets/startup-replay-source/

@@ -23,6 +23,14 @@ jobs:
         run: |
           test -f "$ANDROID_HOME/platforms/android-34/android.jar"
           test -x "$ANDROID_HOME/build-tools/34.0.0/aapt2"
+      - name: Test startup replay on synthetic modules
+        run: |
+          sh tools/replay/build.sh host
+          sh tools/replay/test.sh
+      - name: Build Android arm64 startup replay
+        run: |
+          sdkmanager --install 'ndk;28.2.13676358'
+          ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358" sh tools/replay/build.sh android
       - name: Build debug APK
         run: gradle assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4

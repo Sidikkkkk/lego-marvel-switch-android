@@ -32,7 +32,8 @@ typedef struct {
     size_t count;
     uint64_t mapped, stack, main, queries, info, thread_calls;
     unsigned priority;
-    bool sm_open, sm_registered, lm_open, lm_domain, logger_open;
+    bool sm_open, sm_registered, lm_open, lm_domain, logger_open, apm_open, applet_open, applet_domain, proxy_open;
+    uint32_t applet_children;
     uint32_t system_resource_size;
     uint64_t tls;
     char stop[320];
@@ -110,25 +111,30 @@ static void ipc_reply(Replay *s, const uint32_t *words, size_t size) {
     set_reg(s, UC_ARM64_REG_X0, 0);
 }
 
+static bool domain_control(Replay *s, const uint32_t *p, bool *domain) {
+    if ((p[0] == 5 || p[0] == 7) && p[1] == 8 && p[4] == 0x49434653 && p[5] <= 1) {
+        uint32_t reply[11] = {0, 9, 0, 0, 0x4f434653};
+        if (p[6] == 3) { // QueryPointerBufferSize: this server reserves no pointer buffer.
+            ipc_reply(s, reply, sizeof(reply));
+            return true;
+        }
+        if (p[6] == 0 && !*domain) { // ConvertCurrentObjectToDomain.
+            reply[8] = 1;
+            *domain = true;
+            ipc_reply(s, reply, sizeof(reply));
+            return true;
+        }
+    }
+    return false;
+}
+
 static void lm_request(Replay *s) {
     uint32_t p[20];
     if (uc_mem_read(s->cpu, s->tls, p, sizeof(p))) {
         stop(s, "Buffer IPC lm tidak terbaca.");
         return;
     }
-    if ((p[0] == 5 || p[0] == 7) && p[1] == 8 && p[4] == 0x49434653 && p[5] <= 1) {
-        uint32_t reply[11] = {0, 9, 0, 0, 0x4f434653};
-        if (p[6] == 3) { // QueryPointerBufferSize: this server reserves no pointer buffer.
-            ipc_reply(s, reply, sizeof(reply));
-            return;
-        }
-        if (p[6] == 0 && !s->lm_domain) { // ConvertCurrentObjectToDomain.
-            reply[8] = 1;
-            s->lm_domain = true;
-            ipc_reply(s, reply, sizeof(reply));
-            return;
-        }
-    }
+    if (domain_control(s, p, &s->lm_domain)) return;
     // A plain PID descriptor precedes a 24-byte domain request for root object 1.
     if (s->lm_domain && !s->logger_open && (p[0] == 4 || p[0] == 6)
             && p[1] == 0x8000000e && p[2] == 1 && p[8] == 0x00180001
@@ -139,6 +145,59 @@ static void lm_request(Replay *s) {
         return;
     }
     stop(s, "Permintaan IPC lm belum didukung (header %08x %08x).", p[0], p[1]);
+}
+
+// Domain object IDs are local to this replay's appletOE session.
+enum { APPLET_ROOT = 1, APPLET_PROXY = 2, APPLET_CHILD_BASE = 3, SELF_INDEX = 2, WINDOW_INDEX = 3 };
+
+static void domain_object_reply(Replay *s, uint32_t interface_tag, uint32_t child) {
+    uint32_t reply[15] = {0, 13, 0, 0, 1, 0, 0, 0, 0x4f434653, 0, 0, interface_tag, child};
+    ipc_reply(s, reply, sizeof(reply));
+}
+
+static void applet_request(Replay *s) {
+    uint32_t p[18];
+    if (uc_mem_read(s->cpu, s->tls, p, sizeof(p))) {
+        stop(s, "Buffer IPC appletOE tidak terbaca.");
+        return;
+    }
+    if (domain_control(s, p, &s->applet_domain)) return;
+    bool request = s->applet_domain && (p[0] == 4 || p[0] == 6);
+    // OpenApplicationProxy takes a PID descriptor, a process copy handle and a reserved u64.
+    if (request && !s->proxy_open && p[1] == 0x8000000e && p[2] == 3 && p[5] == PROCESS_HANDLE
+            && p[8] == 0x00180001 && p[9] == APPLET_ROOT && p[12] == 0x49434653 && p[13] <= 1
+            && p[14] == 0 && p[16] == 0 && p[17] == 0) {
+        s->proxy_open = true;
+        domain_object_reply(s, 0xbb83bce3, APPLET_PROXY);
+        return;
+    }
+    if (!request || !s->proxy_open || p[1] != 12 || p[4] != 0x00100001
+            || p[8] != 0x49434653 || p[9] > 1) {
+        stop(s, "Permintaan IPC appletOE belum didukung (header %08x %08x).", p[0], p[1]);
+        return;
+    }
+    uint32_t object = p[5], cmd = p[10];
+    if (object == APPLET_PROXY) {
+        // Functions, CommonStateGetter, Self, Window, Audio, Display, LibraryAppletCreator, Debug.
+        static const uint32_t getters[] = {20, 0, 1, 2, 3, 4, 11, 1000};
+        for (unsigned i = 0; i < sizeof(getters) / sizeof(getters[0]); ++i) {
+            if (getters[i] != cmd || (s->applet_children & (1u << i))) continue;
+            s->applet_children |= 1u << i;
+            domain_object_reply(s, 0x7d59c154, APPLET_CHILD_BASE + i);
+            return;
+        }
+    }
+    if (object == APPLET_CHILD_BASE + WINDOW_INDEX && (s->applet_children & (1u << WINDOW_INDEX)) && cmd == 1) {
+        // GetAppletResourceUserId: the single guest application owns replay-local ID 1.
+        uint32_t reply[16] = {0, 14, 0, 0, 0, 0, 0, 0, 0x4f434653, 0, 0, 0x0279422d, 1, 0};
+        ipc_reply(s, reply, sizeof(reply));
+        return;
+    }
+    if (object == APPLET_CHILD_BASE + SELF_INDEX && (s->applet_children & (1u << SELF_INDEX)) && cmd == 91) {
+        stop(s, "ISelfController::GetAccumulatedSuspendedTickChangedEvent (91): event belum didukung.");
+        return;
+    }
+    stop(s, "Perintah appletOE belum didukung (objek %u, perintah %u).", object, cmd);
 }
 
 static void svc(uc_engine *cpu, uint32_t exception, void *ctx) {
@@ -209,6 +268,12 @@ static void svc(uc_engine *cpu, uint32_t exception, void *ctx) {
         }
         s->sm_open = true;
         result = 2;
+    } else if (id == 0x21 && a == 4 && s->apm_open) {
+        stop(s, "Permintaan IPC apm belum didukung.");
+        return;
+    } else if (id == 0x21 && a == 5 && s->applet_open) {
+        applet_request(s);
+        return;
     } else if (id == 0x21 && a == 3 && s->lm_open) {
         lm_request(s);
         return;
@@ -233,10 +298,13 @@ static void svc(uc_engine *cpu, uint32_t exception, void *ctx) {
         }
         if (s->sm_registered && request && packet[1] == 10 && packet[4] == 0x49434653
                 && packet[5] <= 1 && packet[6] == 1) {
-            static const char lm_name[8] = "lm";
-            if (!memcmp(packet + 8, lm_name, sizeof(lm_name)) && !s->lm_open) {
-                uint32_t reply[12] = {0, 0x80000008, 0x20, 3, 0x4f434653};
-                s->lm_open = true;
+            struct { char name[8]; uint32_t handle; bool *open; } ports[] = {
+                {"lm", 3, &s->lm_open}, {"apm", 4, &s->apm_open}, {"appletOE", 5, &s->applet_open}
+            };
+            for (size_t i = 0; i < sizeof(ports) / sizeof(ports[0]); ++i) {
+                if (memcmp(packet + 8, ports[i].name, 8) || *ports[i].open) continue;
+                uint32_t reply[12] = {0, 0x80000008, 0x20, ports[i].handle, 0x4f434653};
+                *ports[i].open = true;
                 ipc_reply(s, reply, sizeof(reply));
                 return;
             }
@@ -333,8 +401,9 @@ JNIEXPORT jstring JNICALL JAVA(status)(JNIEnv *env, jclass cls, jlong h) {
     Replay *s = state(h);
     char text[600];
     snprintf(text, sizeof(text), "%s\nPC 0x%" PRIx64 ", QueryMemory %" PRIu64
-             ", GetInfo %" PRIu64 ", kueri thread %" PRIu64 ", OpenLogger %u.",
-             s->stop, reg(s, UC_ARM64_REG_PC), s->queries, s->info, s->thread_calls, (unsigned)s->logger_open);
+             ", GetInfo %" PRIu64 ", kueri thread %" PRIu64 ", OpenLogger %u, APM %u, OpenApplicationProxy %u, objek applet %u.",
+             s->stop, reg(s, UC_ARM64_REG_PC), s->queries, s->info, s->thread_calls, (unsigned)s->logger_open,
+             (unsigned)s->apm_open, (unsigned)s->proxy_open, (unsigned)__builtin_popcount(s->applet_children));
     return (*env)->NewStringUTF(env, text);
 }
 

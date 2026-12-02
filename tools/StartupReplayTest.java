@@ -47,6 +47,16 @@ public final class StartupReplayTest {
         ipc.putInt(0x80, 0); // RegisterClient without the PID descriptor.
         result = runGuest(ipc.array());
         check(result.contains("IPC sm: belum didukung") && !result.contains("GetService"), result);
+        int[] proxy = {6, 0x8000000e, 3, 0, 0, 0xffff8001, 0, 0, 0x180001, 1,
+                0, 0, 0x49434653, 1, 0, 0, 0, 0};
+        result = appletFixture(proxy, 1);
+        check(result.contains("GetAccumulatedSuspendedTickChangedEvent (91)")
+                && result.contains("APM 1, OpenApplicationProxy 1, objek applet 1"), result);
+        result = appletFixture(proxy, 2); // Window controller opened. Self controller was never issued.
+        check(result.contains("objek 5, perintah 91") && !result.contains("TickChangedEvent"), result);
+        proxy[5] = 0;
+        result = appletFixture(proxy, 1);
+        check(result.contains("IPC appletOE") && result.contains("OpenApplicationProxy 0"), result);
         byte[] malformed = new byte[128];
         try (var unused = new StartupReplay(new ByteArrayInputStream(malformed))) {
             throw new AssertionError("Accepted malformed META");
@@ -81,6 +91,39 @@ public final class StartupReplayTest {
         code.putInt(0xb8, 6).putInt(0xbc, 10).putInt(0xc8, 0x49434653);
         code.putInt(0xcc, 1).putInt(0xd0, 1).putInt(0xd8, 0x74696e75); // "unit"
         return code;
+    }
+
+    private static String appletFixture(int[] proxy, int getter) throws IOException {
+        int magic = 0x49434653;
+        int[][] packets = {
+            {6, 0x8000000a, 1, 0, 0, 0, 0, 0, magic, 1, 0, 0, 0, 0},
+            {6, 10, 0, 0, magic, 1, 1, 0, 0x006d7061, 0},             // GetService apm
+            {6, 10, 0, 0, magic, 1, 1, 0, 0x6c707061, 0x454f7465},   // GetService appletOE
+            {5, 8, 0, 0, magic, 0, 0, 0},                           // Convert to domain
+            proxy,
+            {6, 12, 0, 0, 0x100001, 2, 0, 0, magic, 1, getter, 0},
+            {6, 12, 0, 0, 0x100001, 5, 0, 0, magic, 1, 91, 0}
+        };
+        ByteBuffer guest = ByteBuffer.allocate(2048).order(ByteOrder.LITTLE_ENDIAN);
+        int port = 1024, data = port + 16;
+        guest.putInt(port, 0x003a6d73); // sm:
+        guest.putInt(0x10000001 | (port << 3)); // ADR X1, port (aligned byte offset)
+        guest.putInt(0xd40003e1).putInt(0xd53bd074); // ConnectToNamedPort, MRS X20, TPIDRRO_EL0
+        for (int i = 0; i < packets.length; ++i) {
+            int[] words = packets[i];
+            guest.putInt(0x1000000a | ((data - guest.position()) << 3)); // ADR X10, packet
+            for (int j = 0; j < words.length; ++j) {
+                guest.putInt(data + j * 4, words[j]);
+                guest.putInt(0xb9400149 | (j << 10)); // LDR W9, [X10, #j*4]
+                guest.putInt(0xb9000289 | (j << 10)); // STR W9, [X20, #j*4]
+            }
+            int handle = i < 3 ? 2 : 5;
+            guest.putInt(0xd2800000 | (handle << 5)).putInt(0xd4000421); // SendSyncRequest
+            data += words.length * 4;
+        }
+        guest.putInt(0xd4200000);
+        if (guest.position() >= port) throw new AssertionError("Fixture code overlaps packet data");
+        return runGuest(guest.array());
     }
 
     private static String runGuest(byte[] code) throws IOException {

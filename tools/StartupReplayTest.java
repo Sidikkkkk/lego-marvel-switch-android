@@ -41,6 +41,11 @@ public final class StartupReplayTest {
         // An interrupt which is not SVC must never enter the service dispatcher.
         result = fixture(0xd4200000, 0x910003e0, 0xf94007e3, 0xd61f0060);
         check(result.contains("Exception") && result.contains("QueryMemory 0"), result);
+        ByteBuffer fault = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN);
+        fault.putInt(0xd2800808).putInt(0xd2800049).putInt(0xb8697908); // X8=0x40, X9=2
+        result = runGuest(fault.array());
+        check(result.contains("Baca guest gagal di 0x48 (4 byte)")
+                && result.contains("X8=0x40, X9=0x2, alamat hitung=0x48"), result);
         ByteBuffer ipc = ipcFixture();
         result = runGuest(ipc.array());
         check(result.contains("GetService 'unit'"), result);

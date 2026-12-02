@@ -36,7 +36,8 @@ typedef struct {
     uint32_t applet_children;
     uint32_t system_resource_size;
     uint64_t tls;
-    char stop[320];
+    unsigned slices;
+    char stop[384];
 } Replay;
 
 static Replay *state(jlong h) { return (Replay *)(intptr_t)h; }
@@ -331,10 +332,20 @@ static void svc(uc_engine *cpu, uint32_t exception, void *ctx) {
 }
 
 static bool invalid(uc_engine *cpu, uc_mem_type access, uint64_t address, int size, int64_t value, void *ctx) {
-    (void)cpu; (void)value;
+    (void)value;
     Replay *s = ctx;
-    stop(s, "Akses memori %d di 0x%" PRIx64 ", %d byte, PC 0x%" PRIx64 ".",
-         access, address, size, reg(s, UC_ARM64_REG_PC));
+    uint64_t pc = reg(s, UC_ARM64_REG_PC);
+    uint32_t word = 0;
+    if (access == UC_MEM_READ_UNMAPPED && !uc_mem_read(cpu, pc, &word, sizeof(word)) && word == 0xb8697908) {
+        uint64_t base = reg(s, UC_ARM64_REG_X8), index = reg(s, UC_ARM64_REG_X9);
+        stop(s, "Baca guest gagal di 0x%" PRIx64 " (%d byte), PC 0x%" PRIx64
+             ". LDR W8, [X8, X9, LSL #2]. X8=0x%" PRIx64 ", X9=0x%" PRIx64
+             ", alamat hitung=0x%" PRIx64 ", X10=0x%" PRIx64 ", X20=0x%" PRIx64 ", LR=0x%" PRIx64 ".",
+             address, size, pc, base, index, base + (index << 2), reg(s, UC_ARM64_REG_X10),
+             reg(s, UC_ARM64_REG_X20), reg(s, UC_ARM64_REG_LR));
+    } else {
+        stop(s, "Akses memori %d di 0x%" PRIx64 ", %d byte, PC 0x%" PRIx64 ".", access, address, size, pc);
+    }
     return false;
 }
 
@@ -401,16 +412,17 @@ JNIEXPORT jstring JNICALL JAVA(status)(JNIEnv *env, jclass cls, jlong h) {
     Replay *s = state(h);
     char text[600];
     snprintf(text, sizeof(text), "%s\nPC 0x%" PRIx64 ", QueryMemory %" PRIu64
-             ", GetInfo %" PRIu64 ", kueri thread %" PRIu64 ", OpenLogger %u, APM %u, OpenApplicationProxy %u, objek applet %u.",
+             ", GetInfo %" PRIu64 ", kueri thread %" PRIu64 ", OpenLogger %u, APM %u, OpenApplicationProxy %u, objek applet %u, irisan CPU %u.",
              s->stop, reg(s, UC_ARM64_REG_PC), s->queries, s->info, s->thread_calls, (unsigned)s->logger_open,
-             (unsigned)s->apm_open, (unsigned)s->proxy_open, (unsigned)__builtin_popcount(s->applet_children));
+             (unsigned)s->apm_open, (unsigned)s->proxy_open, (unsigned)__builtin_popcount(s->applet_children), s->slices);
     return (*env)->NewStringUTF(env, text);
 }
 
 JNIEXPORT jstring JNICALL JAVA(step)(JNIEnv *env, jclass cls, jlong h) {
     Replay *s = state(h);
     if (!s->stop[0]) {
-        uc_err err = uc_emu_start(s->cpu, reg(s, UC_ARM64_REG_PC), UINT64_MAX, 250000, 8000000);
+        ++s->slices;
+        uc_err err = uc_emu_start(s->cpu, reg(s, UC_ARM64_REG_PC), UINT64_MAX, 0, 250000);
         if (err && !s->stop[0]) stop(s, "Mesin berhenti (%s).", uc_strerror(err));
     }
     return s->stop[0] ? JAVA(status)(env, cls, h) : NULL;

@@ -48,6 +48,16 @@ final class NsoImportAudit {
     private long references = -1;
     private long invalidReferences;
 
+    private final StartupReplay replay;
+
+    NsoImportAudit() { this(null); }
+
+    NsoImportAudit(StartupReplay replay) { this.replay = replay; }
+
+    void stageReplay(String name, byte[] image, NsoHeader.Segment[] segments, long bssEnd) {
+        if (replay != null) replay.stage(name, image, segments, bssEnd);
+    }
+
     void addImport(String name, long count) {
         imports.merge(name, count, Long::sum);
     }
@@ -92,6 +102,7 @@ final class NsoImportAudit {
 
     void noteExportScanFailure() {
         exportScanFailed = true;
+        if (replay != null) replay.fail("Pemindaian modul ExeFS belum lengkap.");
     }
 
     boolean hasBoundaryEvidence() {

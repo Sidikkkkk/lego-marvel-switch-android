@@ -130,6 +130,10 @@ final class NsoHeader {
         long symbolOffset = unsignedInt(header, DYNSYM_OFFSET);
         long symbolSize = unsignedInt(header, DYNSYM_SIZE_OFFSET);
 
+        if (audit != null) {
+            audit.stageReplay(exportModule == null ? "main" : exportModule, image, segments,
+                    memory.bssStart + memory.bssSize);
+        }
         if (exportModule != null) {
             if (image == null) {
                 throw new IOException("Buffer RAM di luar batas heap.");

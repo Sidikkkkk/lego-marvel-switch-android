@@ -36,7 +36,7 @@ typedef struct {
     uint32_t applet_children;
     uint32_t system_resource_size;
     uint64_t tls;
-    unsigned slices;
+    unsigned slices, event_handles;
     char stop[384];
 } Replay;
 
@@ -194,8 +194,18 @@ static void applet_request(Replay *s) {
         ipc_reply(s, reply, sizeof(reply));
         return;
     }
-    if (object == APPLET_CHILD_BASE + SELF_INDEX && (s->applet_children & (1u << SELF_INDEX)) && cmd == 91) {
-        stop(s, "ISelfController::GetAccumulatedSuspendedTickChangedEvent (91): event belum didukung.");
+    bool self_event = object == APPLET_CHILD_BASE + SELF_INDEX
+            && (s->applet_children & (1u << SELF_INDEX)) && cmd == 91;
+    bool application_event = object == APPLET_CHILD_BASE && (s->applet_children & 1u)
+            && cmd == 130;
+    if (self_event || application_event) {
+        // The single-thread startup profile grants distinct guest copies. No host events are exposed.
+        if (s->event_handles == 32) { stop(s, "Batas handle event applet tercapai."); return; }
+        uint32_t handle = 0x100 + s->event_handles++;
+        uint32_t tag = application_event ? 0x21f9610eu : 0x56efeaa1u;
+        uint32_t reply[16] = {0, 0x8000000c, 2, handle, 0, 0, 0, 0, 0x4f434653, 0, 0,
+                              tag};
+        ipc_reply(s, reply, sizeof(reply));
         return;
     }
     stop(s, "Perintah appletOE belum didukung (objek %u, perintah %u).", object, cmd);
@@ -412,9 +422,9 @@ JNIEXPORT jstring JNICALL JAVA(status)(JNIEnv *env, jclass cls, jlong h) {
     Replay *s = state(h);
     char text[600];
     snprintf(text, sizeof(text), "%s\nPC 0x%" PRIx64 ", QueryMemory %" PRIu64
-             ", GetInfo %" PRIu64 ", kueri thread %" PRIu64 ", OpenLogger %u, APM %u, OpenApplicationProxy %u, objek applet %u, irisan CPU %u.",
+             ", GetInfo %" PRIu64 ", kueri thread %" PRIu64 ", OpenLogger %u, APM %u, OpenApplicationProxy %u, objek applet %u, irisan CPU %u, handle event %u.",
              s->stop, reg(s, UC_ARM64_REG_PC), s->queries, s->info, s->thread_calls, (unsigned)s->logger_open,
-             (unsigned)s->apm_open, (unsigned)s->proxy_open, (unsigned)__builtin_popcount(s->applet_children), s->slices);
+             (unsigned)s->apm_open, (unsigned)s->proxy_open, (unsigned)__builtin_popcount(s->applet_children), s->slices, s->event_handles);
     return (*env)->NewStringUTF(env, text);
 }
 

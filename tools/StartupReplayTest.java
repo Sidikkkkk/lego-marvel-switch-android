@@ -55,10 +55,10 @@ public final class StartupReplayTest {
         int[] proxy = {6, 0x8000000e, 3, 0, 0, 0xffff8001, 0, 0, 0x180001, 1,
                 0, 0, 0x49434653, 1, 0, 0, 0, 0};
         result = appletFixture(proxy, 1);
-        check(result.contains("GetAccumulatedSuspendedTickChangedEvent (91)")
+        check(result.contains("handle event 1") && result.contains(".text main+0x0")
                 && result.contains("APM 1, OpenApplicationProxy 1, objek applet 1"), result);
         result = appletFixture(proxy, 2); // Window controller opened. Self controller was never issued.
-        check(result.contains("objek 5, perintah 91") && !result.contains("TickChangedEvent"), result);
+        check(result.contains("objek 5, perintah 91") && result.contains("handle event 0"), result);
         proxy[5] = 0;
         result = appletFixture(proxy, 1);
         check(result.contains("IPC appletOE") && result.contains("OpenApplicationProxy 0"), result);
@@ -126,6 +126,10 @@ public final class StartupReplayTest {
             guest.putInt(0xd2800000 | (handle << 5)).putInt(0xd4000421); // SendSyncRequest
             data += words.length * 4;
         }
+        // Inspect the returned copy descriptor and first guest handle before branching to main.
+        guest.putInt(0xb9400a89).putInt(0x7100093f).putInt(0x540000c1);
+        guest.putInt(0xb9400e89).putInt(0x7104013f).putInt(0x54000061);
+        guest.putInt(0xd2c00029).putInt(0xd61f0120);
         guest.putInt(0xd4200000);
         if (guest.position() >= port) throw new AssertionError("Fixture code overlaps packet data");
         return runGuest(guest.array());
